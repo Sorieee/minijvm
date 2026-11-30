@@ -158,18 +158,22 @@ func Parse(classData []byte) (*ClassFile, error) {
 // 内部形式用斜杠分隔；面向用户的点分形式（java.lang.Object）在
 // 打印错误信息时转换。
 func (cf *ClassFile) ClassName() string {
-	panic("TODO(M03): not implemented")
+	return cf.ConstantPool.GetClassName(cf.ThisClass)
 }
 
 // SuperClassName 返回父类的内部形式类名；本类无父类（只有 Object）时
 // 返回空串。
 func (cf *ClassFile) SuperClassName() string {
-	panic("TODO(M03): not implemented")
+	return cf.ConstantPool.GetClassName(cf.SuperClass)
 }
 
 // InterfaceNames 返回直接实现的接口的内部形式类名列表。
 func (cf *ClassFile) InterfaceNames() []string {
-	panic("TODO(M03): not implemented")
+	var names []string
+	for _, index := range cf.Interfaces {
+		names = append(names, cf.ConstantPool.GetClassName(index))
+	}
+	return names
 }
 
 // String 返回便于调试的一行摘要（类名 + 版本）。

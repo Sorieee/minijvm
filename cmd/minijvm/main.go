@@ -1,7 +1,7 @@
 // minijvm 命令行入口。
 //
-// 当前状态：M02——类路径三段查找已接通；解释器执行主类 main 留给 M05。
-// 里程碑推进路线见 docs/PLAN.md。
+// 当前状态：M03——类路径三段查找 + class 文件解析已接通；解释器执行主类
+// main 留给 M05。里程碑推进路线见 docs/PLAN.md。
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"minijvm/internal"
+	"minijvm/internal/classfile"
 	"minijvm/internal/classpath"
 	"minijvm/internal/logging"
 )
@@ -79,9 +80,19 @@ func locateMainClass(cmd *internal.Cmd) error {
 		return err
 	}
 
-	// TODO(M03): 用 classfile.Parse(data) 解析类文件；-verbose:class 时打印
-	// 「Parsed: <ClassName> (super=<SuperClassName>, methods=<n>)」。
+	cf, err := classfile.Parse(data)
+	if err != nil {
+		if errors.Is(err, classfile.ErrClassFormat) {
+			return fmt.Errorf("invalid class file %s: %w", cmd.Class, err)
+		}
+		return err
+	}
+
 	fmt.Printf("Found class: %s => %s (%d bytes)\n", cmd.Class, hit.String(), len(data))
+	if logging.IsDebug() {
+		logging.Debug(fmt.Sprintf("Parsed: %s (super=%s, methods=%d)",
+			cf.ClassName(), cf.SuperClassName(), len(cf.Methods)))
+	}
 	return nil
 }
 

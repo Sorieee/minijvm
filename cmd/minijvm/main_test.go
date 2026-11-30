@@ -116,6 +116,29 @@ func setupFakeJre(t *testing.T, root string) string {
 	return lib
 }
 
+// minimalClassBytes 构造最小但合法的 v52 class（demo/Hello，无字段/方法/属性）。
+// M03 起 main 会真正 Parse 定位到的字节，故夹具不能只有 magic + version。
+func minimalClassBytes() []byte {
+	name := []byte("demo/Hello")
+	b := []byte{
+		0xCA, 0xFE, 0xBA, 0xBE, // magic
+		0x00, 0x00, 0x00, 0x34, // minor / major = 52
+		0x00, 0x03, // constant_pool_count: #1 Utf8, #2 Class
+		0x01, 0x00, byte(len(name)), // CONSTANT_Utf8
+	}
+	b = append(b, name...)
+	return append(b,
+		0x07, 0x00, 0x01, // CONSTANT_Class -> #1
+		0x00, 0x21, // ACC_PUBLIC | ACC_SUPER
+		0x00, 0x02, // this_class #2
+		0x00, 0x00, // super_class
+		0x00, 0x00, // interfaces_count
+		0x00, 0x00, // fields_count
+		0x00, 0x00, // methods_count
+		0x00, 0x00, // attributes_count
+	)
+}
+
 // 用例 8：-Xjre + -cp 定位主类 → 打印 Found class + 命中 Entry + 字节长度，退出码 0。
 func TestBinaryFindsMainClass(t *testing.T) {
 	root := t.TempDir()
@@ -126,7 +149,7 @@ func TestBinaryFindsMainClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 主类名含包：验证 '.' → '/' 转换。
-	classBytes := []byte{0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x34}
+	classBytes := minimalClassBytes()
 	if err := os.WriteFile(filepath.Join(classes, "demo", "Hello.class"), classBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +166,28 @@ func TestBinaryFindsMainClass(t *testing.T) {
 	}
 	if !strings.Contains(out, strconv.Itoa(len(classBytes))+" bytes") {
 		t.Errorf("输出缺少字节长度 %d bytes，实际：\n%s", len(classBytes), out)
+	}
+}
+
+// M03 接入：-verbose:class → 打印 Parsed 摘要（类名 / 父类 / 方法数）。
+func TestBinaryVerboseClassPrintsParsed(t *testing.T) {
+	root := t.TempDir()
+	jre := setupFakeJre(t, root)
+	classes := filepath.Join(root, "classes")
+	if err := os.MkdirAll(filepath.Join(classes, "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(classes, "demo", "Hello.class"),
+		minimalClassBytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := runMinijvm(t, "-verbose:class", "-Xjre", jre, "-cp", classes, "demo.Hello")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; output:\n%s", code, out)
+	}
+	if !strings.Contains(out, "Parsed: demo/Hello (super=, methods=0)") {
+		t.Errorf("输出缺少 Parsed 摘要，实际：\n%s", out)
 	}
 }
 
