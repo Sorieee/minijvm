@@ -1,7 +1,8 @@
 // minijvm 命令行入口。
 //
-// 当前状态：M03——类路径三段查找 + class 文件解析已接通；解释器执行主类
-// main 留给 M05。里程碑推进路线见 docs/PLAN.md。
+// 当前状态：M04——类路径三段查找 + class 文件解析已接通，运行时数据区
+// 就绪；M05 起解释器执行字节码（临时出口 -Xtest <class>，M14 退役；
+// 真 main 执行与 System.out 桥接在 M06/M11）。里程碑推进路线见 docs/PLAN.md。
 package main
 
 import (
@@ -88,6 +89,13 @@ func locateMainClass(cmd *internal.Cmd) error {
 		return err
 	}
 
+	// TODO(M05): 临时调试出口 -Xtest <class>（本里程碑新增，M14 退役）：
+	//   1. 加载 class（复用 classpath + classfile.Parse），找 public static int test()
+	//   2. 按 Code 属性的 maxLocals/maxStack 建 Thread/Frame
+	//   3. instructions.Loop(thread, frame, code) 解释执行
+	//   4. 打印返回的 int；解释器 panic（未实现 opcode / 除零）在这里
+	//      recover 转成用户可读输出
+	// 命中主类后的既有行为保留（M03 验收输出）。
 	fmt.Printf("Found class: %s => %s (%d bytes)\n", cmd.Class, hit.String(), len(data))
 	if logging.IsDebug() {
 		logging.Debug(fmt.Sprintf("Parsed: %s (super=%s, methods=%d)",

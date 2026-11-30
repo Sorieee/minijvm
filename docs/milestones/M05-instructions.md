@@ -12,6 +12,80 @@
 
 M03（Code 属性）、M04（帧结构）。
 
+## JVM 规范依据（JVMS SE 8）
+
+- **§6.2 字节码集总表**：全部 202 条指令的「助记符 ↔ opcode ↔ 格式」对照，`factory.go` 的巨型 switch 以它为准（每条 case 注明助记符）。
+- **§6.5 指令明细**：每条指令的操作数格式、执行语义、异常。本里程碑全部指令逐条对照它实现（如 `idiv`：整除向零截断、除零抛 `ArithmeticException`；`ishr`：移位数取低 5 位（`& 0x1f`，long 低 6 位））。
+- **§2.3/§2.4 数值语义**：int 按 32 位环绕、long 按 64 位环绕（Go 的 `/`、`+` 天然一致）；浮点 NaN 参与比较时的 `fcmpl/fcmpg`（-1/+1 区分）语义在 §6.5。
+- **分支偏移基准**：§6.5 `goto`/`if*`——offset 是**相对当前指令自己的地址**（不是下一条），执行时 `pc + offset` 写入 PC。
+- **switch 对齐**：§6.5 `tableswitch`/`lookupswitch`——opcode 之后有 0–3 字节 padding，使 default 操作数起始于「相对方法 code 数组起始的 4 字节对齐位置」；default/low/high/跳转表全部按此基准读。
+- **Code 属性**（§4.7.3）：`max_stack`/`max_locals` 已在 M04 用于分配帧；M05 解释器还需要它的 `code []byte` 作为取指来源。
+
+## 结构图
+
+### 解释器循环（fetch-decode-execute）
+
+```
+Loop(thread, firstFrame, code):
+  thread.PushFrame(firstFrame)
+  ┌─────────────────────── 每轮 ───────────────────────┐
+  │ frame = thread.CurrentFrame()                      │
+  │ pc = frame.NextPC;  thread.SetPC(pc)               │ ← 本轮指令地址
+  │ opcode = code[pc]                                  │ ← fetch
+  │ inst = NewInstruction(opcode)  // 未实现 → 中断报助记符│ ← decode
+  │ reader 定位 pc+1;  inst.FetchOperands(reader)       │ ← 取操作数
+  │ frame.NextPC = reader.PC                           │ ← 默认顺序推进
+  │ inst.Execute(frame)  // 分支指令覆盖 NextPC；        │ ← execute
+  │ //                 // ireturn 弹帧                  │
+  └────────────────────────────────────────────────────┘
+  退出：thread 栈空 → 返回返回值（M05 从 firstFrame 栈顶取）
+```
+
+### 指令类别分包与 opcode 版图（M05 范围）
+
+```
+instructions/
+ ├─ base/            reader + Instruction 接口 + 4 个嵌入结构（操作数复用）
+ ├─ constants/  0x00–0x10  nop / aconst_null / iconst·lconst·fconst·dconst 系列 / bipush / sipush
+ ├─ loads/      0x15–0x2d  iload·lload·fload·dload·aload + 各自 _0.._3
+ ├─ stores/     0x36–0x4e  istore·lstore·fstore·dstore·astore + 各自 _0.._3
+ ├─ stack/      0x57–0x5f  pop·pop2·dup 族·swap
+ ├─ math/       0x60–0x83  i/l/f/d × add·sub·mul·div·rem·neg + 移位 + 位运算
+ ├─ conversions 0x85–0x93  i2·/l2·/f2·/d2· 系列 + i2b/i2c/i2s
+ ├─ comparisons 0x94–0xa4  lcmp·fcmpl·fcmpg·dcmpl·dcmpg + if_icmp* ×6 + if* ×6
+ ├─ control/    0xa7/0xaa/0xab  goto / tableswitch / lookupswitch
+ ├─ returns/    0xac–0xb1  ireturn·lreturn·freturn·dreturn·areturn·return
+ ├─ extended/   0x84  iinc（javadoc 把 i++/i+=n 编译成它，循环必备；
+ │                     wide 0xc4 M06 随 references 补）
+ └─   （returns 不在书 ch5 表里，但验收用例 1 的 ireturn 需要；M06 起
+     invoke 系列在 references 包补，此处只做「弹帧」语义）
+```
+
+### tableswitch 内存布局（4 字节对齐是本里程碑最易错点）
+
+```
+code 数组（方法起点为对齐基准 0）：
+      ┌────────┬────────┬──────────────────────┬──────────────┐
+      │ opcode │padding │ default │low │high │…match 表…│
+      │  0xaa  │0..3 字节│   u4    │ u4 │ u4  │(high-low+1)×u4│
+      └────────┴────────┴──────────────────────┴──────────────┘
+               ▲
+               └─ 向上对齐到 (pc+1) 之后的第一个 4 的倍数
+                  （基准是方法的 code 起始，不是相对 pc）
+
+所有 u4 偏移都是相对「tableswitch 指令自己的地址」：
+  匹配 idx → NextPC = 指令地址 + offsets[idx - low]
+  未匹配   → NextPC = 指令地址 + default
+```
+
+### NextPC 管理时序（双写语义）
+
+```
+解释器：frame.NextPC = reader.PC      （顺序推进，先写）
+分支指令：frame.NextPC = 指令地址 + offset（后写，覆盖）
+→ Execute 里读取基准永远是 thread.PC()（本轮指令地址），不是 NextPC
+```
+
 ## 任务清单
 
 ### 1. 指令抽象 — `internal/instructions/base/`
