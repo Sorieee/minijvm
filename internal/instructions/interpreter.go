@@ -1,7 +1,10 @@
 // 解释器循环（M05 任务 4，对应书 5.5 节）。
 package instructions
 
-import "minijvm/internal/rtda"
+import (
+	"minijvm/internal/instructions/base"
+	"minijvm/internal/rtda"
+)
 
 // Loop 解释执行 thread 上的帧栈（fetch-decode-execute，见里程碑文档图）。
 //
@@ -26,5 +29,27 @@ import "minijvm/internal/rtda"
 //     M09 换真异常对象）
 //     cmd 层（-Xtest）负责 recover 并转成用户可读输出。
 func Loop(thread *rtda.Thread, firstFrame *rtda.Frame, code []byte) int {
-	panic("TODO(M05): not implemented")
+	thread.PushFrame(firstFrame)
+
+	reader := &base.BytecodeReader{} // 循环外建，每轮 Reset 复用（免重复分配）
+	for !thread.IsStackEmpty() {
+		frame := thread.CurrentFrame()
+		pc := frame.NextPC
+		thread.SetPC(pc) // 本轮指令地址：分支指令的偏移基准（JVMS §6.5）
+
+		inst := NewInstruction(code[pc]) // decode：未实现 → UnimplementedInstruction
+		reader.Reset(code, pc+1)         // reader 定位到操作数区起点
+		inst.FetchOperands(reader)
+		frame.NextPC = reader.PC // 顺序推进（先写）
+
+		inst.Execute(frame) // 分支指令覆盖 NextPC（后写）；ireturn 弹帧
+	}
+
+	// 退出：返回指令把 firstFrame 弹出，thread 栈空。返回值在被弹帧的
+	// 操作数栈顶（ireturn 留值不取）；void return 只弹帧不搬值，栈是
+	// 空的——约定返回 0，与 -Xtest 的「打印 int」出口对齐。
+	if firstFrame.OperandStack.Size() == 0 {
+		return 0
+	}
+	return int(firstFrame.OperandStack.PopInt())
 }
